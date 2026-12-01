@@ -1,10 +1,13 @@
 #include "hvm/device.h"
+#include "hvm/guest_memory.h"
 #include "scan_source.h"
 
 #include <d3dcompiler.h>
 #include <charconv>
 #include <chrono>
 #include <climits>
+#include <cstddef>
+#include <span>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -158,8 +161,8 @@ struct Runner {
 };
 
 void run_path(Runner& runner, const char* name, D3D12_HEAP_TYPE heap, bool staged,
-              UINT mib, UINT iterations, std::vector<UINT32>& data) {
-    const SIZE_T bytes = data.size() * sizeof(data.front());
+              UINT mib, UINT iterations, UINT dispatches, std::span<std::byte> data) {
+    const SIZE_T bytes = data.size_bytes();
     auto upload = buffer(runner.device, bytes, heap, D3D12_RESOURCE_STATE_GENERIC_READ);
     ComPtr<ID3D12Resource> local;
     if (staged) {
@@ -190,13 +193,21 @@ void run_path(Runner& runner, const char* name, D3D12_HEAP_TYPE heap, bool stage
         commands.SetComputeRootSignature(runner.root.Get());
         commands.SetComputeRootShaderResourceView(0, input_address);
         commands.SetComputeRootUnorderedAccessView(1, output->GetGPUVirtualAddress());
-        commands.Dispatch(1024, mib, 1);
+        D3D12_RESOURCE_BARRIER order_writes{};
+        order_writes.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+        order_writes.UAV.pResource = output.Get();
+        for (UINT dispatch = 0; dispatch < dispatches; ++dispatch) {
+            if (dispatch > 0) {
+                commands.ResourceBarrier(1, &order_writes);
+            }
+            commands.Dispatch(1024, mib, 1);
+        }
         runner.timestamp(2);
         commands.ResolveQueryData(runner.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 3,
                                   runner.timestamp_data.Get(), 0);
 
-        ++data.front();
-        ++data.back();
+        data.front() = static_cast<std::byte>(n & 0xffu);
+        data.back() = static_cast<std::byte>((n >> 8) & 0xffu);
         void* mapped{};
         check(upload->Map(0, &no_reads, &mapped), "Map upload buffer");
         const auto start = Clock::now();
@@ -220,7 +231,7 @@ void run_path(Runner& runner, const char* name, D3D12_HEAP_TYPE heap, bool stage
             if (staged) {
                 std::cout << runner.gpu_us(ticks[1] - ticks[0]);
             }
-            std::cout << ',' << runner.gpu_us(ticks[2] - ticks[1]) << ',' << total_us << '\n';
+            std::cout << ',' << runner.gpu_us(ticks[2] - ticks[1]) << ',' << total_us << ',' << dispatches << '\n';
         }
     }
 
@@ -242,7 +253,7 @@ UINT parse(std::string_view input, UINT low, UINT high) {
     UINT value{};
     const auto [end, error] = std::from_chars(input.data(), input.data() + input.size(), value);
     if (error != std::errc{} || end != input.data() + input.size() || value < low || value > high) {
-        throw std::invalid_argument("Usage: hvm_bench [size MiB: 1-256] [iterations: 1-1000] [adapter index]");
+        throw std::invalid_argument("Usage: hvm_bench [size MiB: 1-256] [iterations: 1-1000] [adapter index] [dispatches per write: 1-64]");
     }
     return value;
 }
@@ -253,12 +264,13 @@ int main(int argc, char** argv) try {
         compile_shader();
         return 0;
     }
-    if (argc > 4) {
-        throw std::invalid_argument("Usage: hvm_bench [size MiB] [iterations] [adapter index]");
+    if (argc > 5) {
+        throw std::invalid_argument("Usage: hvm_bench [size MiB] [iterations] [adapter index] [dispatches per write]");
     }
     const UINT mib = argc > 1 ? parse(argv[1], 1, 256) : 16;
     const UINT iterations = argc > 2 ? parse(argv[2], 1, 1000) : 21;
     const UINT index = argc > 3 ? parse(argv[3], 0, UINT_MAX) : UINT_MAX;
+    const UINT dispatches = argc > 4 ? parse(argv[4], 1, 64) : 1;
     const auto adapters = hvm::enumerate_adapters();
     for (const auto& adapter : adapters) {
         if (!adapter.discrete() || (argc > 3 && adapter.index != index)) {
@@ -266,20 +278,21 @@ int main(int argc, char** argv) try {
         }
         std::cerr << "DXGI adapter index: " << adapter.index << '\n';
         Runner runner(*adapter.device.Get());
-        std::vector<UINT32> data(static_cast<SIZE_T>(mib) * 1024 * 1024 / sizeof(UINT32));
+        hvm::GuestMemory guest;
+        auto data = guest.commit(0, static_cast<SIZE_T>(mib) * 1024 * 1024);
         UINT32 state = 0x92d68ca2u;
-        for (auto& value : data) {
+        for (std::size_t offset = 0; offset < data.size(); offset += sizeof(state)) {
             state ^= state << 13;
             state ^= state >> 17;
             state ^= state << 5;
-            value = state;
+            std::memcpy(data.data() + offset, &state, sizeof(state));
         }
-        std::cout << "path,mib,iteration,cpu_write_us,gpu_copy_and_barrier_us,gpu_dispatch_us,write_to_fence_us\n";
-        run_path(runner, "staged", D3D12_HEAP_TYPE_UPLOAD, true, mib, iterations, data);
-        run_path(runner, "direct_system", D3D12_HEAP_TYPE_UPLOAD, false, mib, iterations, data);
+        std::cout << "path,mib,iteration,cpu_write_us,gpu_copy_and_barrier_us,gpu_dispatch_us,write_to_fence_us,dispatches_per_write\n";
+        run_path(runner, "staged", D3D12_HEAP_TYPE_UPLOAD, true, mib, iterations, dispatches, data);
+        run_path(runner, "direct_system", D3D12_HEAP_TYPE_UPLOAD, false, mib, iterations, dispatches, data);
         if (adapter.gpu_upload()) {
             run_path(runner, "direct_gpu_upload", D3D12_HEAP_TYPE_GPU_UPLOAD, false,
-                     mib, iterations, data);
+                     mib, iterations, dispatches, data);
         } else {
             std::cerr << "direct_gpu_upload: skipped (capability "
                       << (FAILED(adapter.options16_status) ? "query unavailable" : "reported false")

@@ -1,0 +1,2 @@
+#pragma once
+inline constexpr char scan_source[] = R"hvm_shader(@HVM_SCAN_SOURCE@)hvm_shader";

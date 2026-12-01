@@ -24,3 +24,8 @@ target_link_libraries(hvm_bench PRIVATE hvm d3dcompiler)
 foreach(target hvm hvm_probe hvm_bench)
     target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
 endforeach()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_test(NAME hvm_shader_compile COMMAND hvm_bench --check-shader)
+endif()

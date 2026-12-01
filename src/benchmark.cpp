@@ -58,6 +58,21 @@ void transition(ID3D12GraphicsCommandList& commands, ID3D12Resource& resource,
     commands.ResourceBarrier(1, &barrier);
 }
 
+ComPtr<ID3DBlob> compile_shader() {
+    ComPtr<ID3DBlob> shader;
+    ComPtr<ID3DBlob> diagnostics;
+    const HRESULT compile = D3DCompile(scan_source, sizeof(scan_source) - 1, "scan.hlsl",
+                                       nullptr, nullptr, "main", "cs_5_1",
+                                       D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
+                                       &shader, &diagnostics);
+    if (FAILED(compile) && diagnostics) {
+        std::cerr.write(static_cast<const char*>(diagnostics->GetBufferPointer()),
+                        static_cast<std::streamsize>(diagnostics->GetBufferSize()));
+    }
+    check(compile, "Compile scan shader");
+    return shader;
+}
+
 struct Runner {
     ID3D12Device& device;
     ComPtr<ID3D12CommandQueue> queue;
@@ -100,17 +115,7 @@ struct Runner {
                                          serialized->GetBufferSize(), IID_PPV_ARGS(&root)),
               "CreateRootSignature");
 
-        ComPtr<ID3DBlob> shader;
-        ComPtr<ID3DBlob> diagnostics;
-        const HRESULT compile = D3DCompile(scan_source, sizeof(scan_source) - 1, "scan.hlsl",
-                                           nullptr, nullptr, "main", "cs_5_1",
-                                           D3DCOMPILE_OPTIMIZATION_LEVEL3, 0,
-                                           &shader, &diagnostics);
-        if (FAILED(compile) && diagnostics) {
-            std::cerr.write(static_cast<const char*>(diagnostics->GetBufferPointer()),
-                            static_cast<std::streamsize>(diagnostics->GetBufferSize()));
-        }
-        check(compile, "Compile scan shader");
+        auto shader = compile_shader();
         D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc{};
         pipeline_desc.pRootSignature = root.Get();
         pipeline_desc.CS = {shader->GetBufferPointer(), shader->GetBufferSize()};
@@ -244,6 +249,10 @@ UINT parse(std::string_view input, UINT low, UINT high) {
 }
 
 int main(int argc, char** argv) try {
+    if (argc == 2 && std::string_view(argv[1]) == "--check-shader") {
+        compile_shader();
+        return 0;
+    }
     if (argc > 4) {
         throw std::invalid_argument("Usage: hvm_bench [size MiB] [iterations] [adapter index]");
     }

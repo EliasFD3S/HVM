@@ -16,6 +16,6 @@ ctest --test-dir build -C Release --output-on-failure
 
 The benchmark takes size in MiB, measured iterations, and the DXGI adapter index reported by the probe. It compares a staged upload to a default buffer, compute reads from a system-memory upload buffer, and compute reads from a GPU upload buffer where supported. See [the methodology](docs/research.md) for timings and validation.
 
-CPU mappings, guest offsets, and GPU virtual addresses belong to distinct address domains. The first milestone implements committed-buffer experiments. See [architecture](docs/architecture.md) and [roadmap](docs/roadmap.md) for the planned guest memory model.
+CPU mappings, guest offsets, and GPU virtual addresses belong to distinct address domains. The runtime includes a sparse CPU guest range through `hvm::GuestMemory`. The benchmark uses separate committed GPU buffers. See [architecture](docs/architecture.md) and [roadmap](docs/roadmap.md) for the planned guest memory model.
 
-The Windows x64 GitHub Actions job builds Release and runs the shader compilation check without creating a GPU device. Run the benchmark separately on a supported discrete GPU.
+The Windows x64 GitHub Actions job builds Release and runs the guest memory and shader compilation checks without creating a GPU device. Run the benchmark separately on a supported discrete GPU.
